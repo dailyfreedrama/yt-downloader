@@ -137,15 +137,53 @@ async function prepare_cookies(dir: string, cookies_r2_key: string | null): Prom
     return null;
 }
 
-/** Make YouTube's bot-check error actionable. */
+/**
+ * JS runtime for YouTube's player challenges. Without one, yt-dlp can't
+ * unlock most formats (esp. with cookies → web client) and fails with
+ * "Requested format is not available". Default: the Node binary running
+ * this service, so nothing extra needs installing. Override with
+ * YT_DLP_JS_RUNTIME (e.g. "deno", "node:/usr/bin/node"), or "none".
+ */
+function js_runtime_args(): string[] {
+    const v = (process.env.YT_DLP_JS_RUNTIME || "").trim();
+    if (v.toLowerCase() === "none") return [];
+    return ["--js-runtimes", v || `node:${process.execPath}`];
+}
+
+const FORMAT_UNAVAILABLE_RE = /Requested format is not available/i;
+
+/** Make yt-dlp failures actionable. */
 function explain_failure(code: number | null, stderr: string, used_cookies: boolean): string {
-    const last = stderr.trim().split("\n").filter(Boolean).pop() ?? "";
+    const lines = stderr.trim().split("\n").map(l => l.trim()).filter(Boolean);
+    const last = lines.filter(l => l.startsWith("ERROR")).pop() ?? lines.pop() ?? "";
     if (/confirm you.re not a bot|Sign in to confirm/i.test(stderr)) {
         return used_cookies
             ? "YouTube bot check: cookies were sent but rejected (expired/rotated) — re-export cookies.txt and update YT_DLP_COOKIES / YT_DLP_COOKIES_BASE64, or set YT_DLP_PROXY"
             : "YouTube bot check: this server's IP is blocked — set YT_DLP_COOKIES or YT_DLP_COOKIES_BASE64 (and/or YT_DLP_PROXY)";
     }
-    return `yt-dlp exit ${code}: ${last}`.slice(0, 500);
+    // Surface the most useful warning (JS runtime / challenge problems).
+    const hint = lines.find(l => /WARNING/.test(l) && /JavaScript|runtime|challenge|n challenge|signature/i.test(l));
+    return `yt-dlp exit ${code}: ${last}${hint ? ` | ${hint}` : ""}`.slice(0, 600);
+}
+
+function run_yt_dlp(bin: string, args: string[], used_cookies: boolean): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+        const proc = spawn(bin, args, { windowsHide: true });
+        let stderr = "";
+        proc.stderr.on("data", d => { stderr = (stderr + d.toString()).slice(-6000); });
+        const timer = setTimeout(() => {
+            proc.kill("SIGKILL");
+            reject(new Error(`yt-dlp timed out after ${Math.round(config.download_timeout_ms / 60_000)} min`));
+        }, config.download_timeout_ms);
+        proc.on("error", err => { clearTimeout(timer); reject(err); });
+        proc.on("close", code => {
+            clearTimeout(timer);
+            if (code === 0) return resolve();
+            const err: any = new Error(explain_failure(code, stderr, used_cookies));
+            err.format_unavailable = FORMAT_UNAVAILABLE_RE.test(stderr);
+            reject(err);
+        });
+    });
 }
 
 export interface DownloadResult {
@@ -159,48 +197,51 @@ export async function download_video(video_id: string, opts: { cookies_r2_key?: 
     const bin = await ensure_yt_dlp();
     const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "yt-dl-"));
     const h = config.yt_dlp_max_height;
-    const args = [
-        "-f", `bv*[ext=mp4][height<=${h}]+ba[ext=m4a]/b[ext=mp4][height<=${h}]/bv*[height<=${h}]+ba/b`,
+    // Shared args (no format selection).
+    const base = [
         "--merge-output-format", "mp4",
         "--no-playlist",
         "--no-progress",
-        "--no-warnings",
         "--no-part",
         "--max-filesize", config.max_filesize,
         "-o", path.join(dir, "%(id)s.%(ext)s"),
+        ...js_runtime_args(),
     ];
     const ffmpeg = resolve_ffmpeg();
-    if (ffmpeg) args.push("--ffmpeg-location", ffmpeg);
-    if (config.yt_dlp_proxy) args.push("--proxy", config.yt_dlp_proxy);
-    if (config.yt_dlp_extra_args) args.push(...config.yt_dlp_extra_args.split(/\s+/).filter(Boolean));
-    args.push(`https://www.youtube.com/watch?v=${video_id}`);
+    if (ffmpeg) base.push("--ffmpeg-location", ffmpeg);
+    if (config.yt_dlp_proxy) base.push("--proxy", config.yt_dlp_proxy);
+    if (config.yt_dlp_extra_args) base.push(...config.yt_dlp_extra_args.split(/\s+/).filter(Boolean));
+    const url = `https://www.youtube.com/watch?v=${video_id}`;
+
+    // Attempt 1: best video+audio, PREFERRING ≤max height and mp4/m4a via
+    // sort (-S) instead of hard filters — never "not available" if any
+    // format exists. Attempt 2 (only on format error): yt-dlp defaults.
+    const attempts: string[][] = [
+        ["-f", "bv*+ba/b", "-S", `res:${h},ext:mp4:m4a`],
+        [],
+    ];
 
     try {
         // Cookies go in the job's temp dir (inside try so a bad cookie
         // config still cleans the dir up).
         const cookies = await prepare_cookies(dir, opts.cookies_r2_key ?? null);
-        if (cookies) args.splice(args.length - 1, 0, "--cookies", cookies);
+        if (cookies) base.push("--cookies", cookies);
         const used_cookies = !!cookies;
         log("yt_dlp_start", {
             video_id,
             cookies: opts.cookies_r2_key ? "uploaded" : used_cookies ? "env" : "none",
             proxy: !!config.yt_dlp_proxy,
+            js_runtime: js_runtime_args()[1] ?? "none",
         });
-        await new Promise<void>((resolve, reject) => {
-            const proc = spawn(bin, args, { windowsHide: true });
-            let stderr = "";
-            proc.stderr.on("data", d => { stderr = (stderr + d.toString()).slice(-4000); });
-            const timer = setTimeout(() => {
-                proc.kill("SIGKILL");
-                reject(new Error(`yt-dlp timed out after ${Math.round(config.download_timeout_ms / 60_000)} min`));
-            }, config.download_timeout_ms);
-            proc.on("error", err => { clearTimeout(timer); reject(err); });
-            proc.on("close", code => {
-                clearTimeout(timer);
-                if (code === 0) return resolve();
-                reject(new Error(explain_failure(code, stderr, used_cookies)));
-            });
-        });
+        for (let i = 0; i < attempts.length; i++) {
+            try {
+                await run_yt_dlp(bin, [...base, ...attempts[i]!, url], used_cookies);
+                break;
+            } catch (err: any) {
+                if (!err?.format_unavailable || i === attempts.length - 1) throw err;
+                log("yt_dlp_retry_default_format", { video_id, error: err.message });
+            }
+        }
         const file = (await fs.promises.readdir(dir)).find(f => f.startsWith(video_id) && f.endsWith(".mp4"));
         if (!file) throw new Error("yt-dlp finished but produced no MP4 (file over MAX_FILESIZE, or ffmpeg missing?)");
         const file_path = path.join(dir, file);
