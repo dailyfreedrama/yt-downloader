@@ -5,7 +5,7 @@
   "description": "Downloads YouTube videos with yt-dlp, uploads them to R2 and calls the OTT backend back with the R2 key.",
   "type": "commonjs",
   "scripts": {
-    "dev": "tsx watch src/server.ts",
+    "dev": "tsx watch --include .env src/server.ts",
     "build": "tsc",
     "start": "node dist/server.js",
     "lint:types": "tsc --noEmit"

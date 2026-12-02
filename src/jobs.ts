@@ -86,7 +86,7 @@ async function process_job(job: Job) {
         job.size_bytes = dl.size_bytes;
 
         job.status = "uploading";
-        const key = build_key(job.video_id, job.job_id);
+        const key = build_key();
         log("job_uploading", { job_id: job.job_id, key, bytes: dl.size_bytes });
         await upload_file(dl.file_path, key);
 

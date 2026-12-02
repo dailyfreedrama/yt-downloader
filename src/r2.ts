@@ -18,11 +18,12 @@ function client(): S3Client {
     return _client;
 }
 
-/** `<prefix>/<YYYY-MM>/<video_id>-<job_id>.mp4` */
-export function build_key(video_id: string, job_id: string): string {
-    const month = new Date().toISOString().slice(0, 7);
-    const safe = (s: string) => s.replace(/[^a-zA-Z0-9_-]+/g, "");
-    return [config.r2.key_prefix, month, `${safe(video_id)}-${safe(job_id)}.mp4`].filter(Boolean).join("/");
+/** `<prefix>/<YYYYMMDD-HHmmss>-<4 random digits>.mp4` (UTC), e.g.
+ *  auto-post/youtube/20261202-143015-4821.mp4 */
+export function build_key(): string {
+    const stamp = new Date().toISOString().replace(/\.\d+Z$/, "").replace(/[-:]/g, "").replace("T", "-");
+    const rand = String(Math.floor(1000 + Math.random() * 9000));
+    return [config.r2.key_prefix, `${stamp}-${rand}.mp4`].filter(Boolean).join("/");
 }
 
 /** Multipart streaming upload — no full-file buffering. */
