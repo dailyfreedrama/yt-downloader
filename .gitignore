@@ -5,3 +5,5 @@ bin
 cookies.txt
 .env.*
 !.env.example
+cookies.base64.txt
+*cookies*.txt

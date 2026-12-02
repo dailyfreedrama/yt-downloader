@@ -18,6 +18,7 @@ import path from "path";
 import { spawn } from "child_process";
 import axios from "axios";
 import { config, log } from "./config";
+import { read_text } from "./r2";
 
 const BIN_DIR = path.resolve(__dirname, "..", "bin");
 const LOCAL_BIN = path.join(BIN_DIR, process.platform === "win32" ? "yt-dlp.exe" : "yt-dlp");
@@ -102,6 +103,51 @@ function resolve_ffmpeg(): string | null {
     return null;
 }
 
+/**
+ * Write a private, writable copy of the cookies into `dir` (yt-dlp saves
+ * refreshed cookies back to the file, which fails on read-only Render
+ * Secret Files and races between parallel jobs). Returns null if none set.
+ */
+async function prepare_cookies(dir: string, cookies_r2_key: string | null): Promise<string | null> {
+    const target = path.join(dir, "cookies.txt");
+    // 1. Per-user file uploaded in the app (stored in R2).
+    if (cookies_r2_key) {
+        let text: string;
+        try {
+            text = await read_text(cookies_r2_key);
+        } catch (err: any) {
+            throw new Error(`Could not read uploaded cookies from R2 (${err?.name ?? err?.message}) — upload the cookies file again`);
+        }
+        await fs.promises.writeFile(target, text, { mode: 0o600 });
+        return target;
+    }
+    // 2./3. Service-wide fallback from env.
+    if (config.yt_dlp_cookies_base64) {
+        const text = Buffer.from(config.yt_dlp_cookies_base64, "base64").toString("utf8");
+        if (!/youtube\.com/i.test(text)) throw new Error("YT_DLP_COOKIES_BASE64 does not decode to a YouTube cookies.txt");
+        await fs.promises.writeFile(target, text, { mode: 0o600 });
+        return target;
+    }
+    if (config.yt_dlp_cookies) {
+        if (!fs.existsSync(config.yt_dlp_cookies)) throw new Error(`YT_DLP_COOKIES file not found: ${config.yt_dlp_cookies}`);
+        await fs.promises.copyFile(config.yt_dlp_cookies, target);
+        await fs.promises.chmod(target, 0o600).catch(() => {});
+        return target;
+    }
+    return null;
+}
+
+/** Make YouTube's bot-check error actionable. */
+function explain_failure(code: number | null, stderr: string, used_cookies: boolean): string {
+    const last = stderr.trim().split("\n").filter(Boolean).pop() ?? "";
+    if (/confirm you.re not a bot|Sign in to confirm/i.test(stderr)) {
+        return used_cookies
+            ? "YouTube bot check: cookies were sent but rejected (expired/rotated) — re-export cookies.txt and update YT_DLP_COOKIES / YT_DLP_COOKIES_BASE64, or set YT_DLP_PROXY"
+            : "YouTube bot check: this server's IP is blocked — set YT_DLP_COOKIES or YT_DLP_COOKIES_BASE64 (and/or YT_DLP_PROXY)";
+    }
+    return `yt-dlp exit ${code}: ${last}`.slice(0, 500);
+}
+
 export interface DownloadResult {
     file_path: string;
     dir: string;
@@ -109,7 +155,7 @@ export interface DownloadResult {
 }
 
 /** Download `video_id` as MP4 into a fresh temp dir. Caller removes `dir`. */
-export async function download_video(video_id: string): Promise<DownloadResult> {
+export async function download_video(video_id: string, opts: { cookies_r2_key?: string | null } = {}): Promise<DownloadResult> {
     const bin = await ensure_yt_dlp();
     const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "yt-dl-"));
     const h = config.yt_dlp_max_height;
@@ -125,10 +171,21 @@ export async function download_video(video_id: string): Promise<DownloadResult> 
     ];
     const ffmpeg = resolve_ffmpeg();
     if (ffmpeg) args.push("--ffmpeg-location", ffmpeg);
-    if (config.yt_dlp_cookies) args.push("--cookies", config.yt_dlp_cookies);
+    if (config.yt_dlp_proxy) args.push("--proxy", config.yt_dlp_proxy);
+    if (config.yt_dlp_extra_args) args.push(...config.yt_dlp_extra_args.split(/\s+/).filter(Boolean));
     args.push(`https://www.youtube.com/watch?v=${video_id}`);
 
     try {
+        // Cookies go in the job's temp dir (inside try so a bad cookie
+        // config still cleans the dir up).
+        const cookies = await prepare_cookies(dir, opts.cookies_r2_key ?? null);
+        if (cookies) args.splice(args.length - 1, 0, "--cookies", cookies);
+        const used_cookies = !!cookies;
+        log("yt_dlp_start", {
+            video_id,
+            cookies: opts.cookies_r2_key ? "uploaded" : used_cookies ? "env" : "none",
+            proxy: !!config.yt_dlp_proxy,
+        });
         await new Promise<void>((resolve, reject) => {
             const proc = spawn(bin, args, { windowsHide: true });
             let stderr = "";
@@ -141,8 +198,7 @@ export async function download_video(video_id: string): Promise<DownloadResult> 
             proc.on("close", code => {
                 clearTimeout(timer);
                 if (code === 0) return resolve();
-                const last = stderr.trim().split("\n").filter(Boolean).pop() ?? "";
-                reject(new Error(`yt-dlp exit ${code}: ${last}`.slice(0, 500)));
+                reject(new Error(explain_failure(code, stderr, used_cookies)));
             });
         });
         const file = (await fs.promises.readdir(dir)).find(f => f.startsWith(video_id) && f.endsWith(".mp4"));

@@ -30,10 +30,22 @@ export const config = {
         bucket_name: str("R2_BUCKET_NAME"),
         region: str("R2_REGION", "auto"),
         key_prefix: str("R2_KEY_PREFIX", "auto-post/youtube").replace(/^\/+|\/+$/g, ""),
+        /** Only cookies under this R2 folder may be fetched (backend uploads
+         *  them to private/yt-cookies/<user_id>/<random>.txt). */
+        cookies_prefix: str("COOKIES_R2_PREFIX", "private/yt-cookies").replace(/^\/+|\/+$/g, ""),
     },
 
     yt_dlp_path: str("YT_DLP_PATH"),
+    /** Path to a Netscape cookies.txt (e.g. Render Secret File
+     *  /etc/secrets/cookies.txt). Copied per job, so read-only is fine. */
     yt_dlp_cookies: str("YT_DLP_COOKIES"),
+    /** Same cookies.txt content, base64-encoded — easier as a plain env var. */
+    yt_dlp_cookies_base64: str("YT_DLP_COOKIES_BASE64"),
+    /** Optional proxy, e.g. http://user:pass@host:port (residential works best). */
+    yt_dlp_proxy: str("YT_DLP_PROXY"),
+    /** Extra raw yt-dlp args, space-separated, e.g.
+     *  --extractor-args youtube:player_client=web_safari,mweb */
+    yt_dlp_extra_args: str("YT_DLP_EXTRA_ARGS"),
     yt_dlp_max_height: int("YT_DLP_MAX_HEIGHT", 1080),
     max_filesize: str("MAX_FILESIZE", "800M"),
     download_timeout_ms: int("DOWNLOAD_TIMEOUT_MIN", 15) * 60_000,

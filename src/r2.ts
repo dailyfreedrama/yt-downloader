@@ -1,5 +1,5 @@
 import fs from "fs";
-import { S3Client } from "@aws-sdk/client-s3";
+import { S3Client, GetObjectCommand } from "@aws-sdk/client-s3";
 import { Upload } from "@aws-sdk/lib-storage";
 import { config } from "./config";
 
@@ -24,6 +24,13 @@ export function build_key(): string {
     const stamp = new Date().toISOString().replace(/\.\d+Z$/, "").replace(/[-:]/g, "").replace("T", "-");
     const rand = String(Math.floor(1000 + Math.random() * 9000));
     return [config.r2.key_prefix, `${stamp}-${rand}.mp4`].filter(Boolean).join("/");
+}
+
+/** Read a small object (e.g. cookies.txt) as text. */
+export async function read_text(key: string): Promise<string> {
+    const res = await client().send(new GetObjectCommand({ Bucket: config.r2.bucket_name, Key: key }));
+    if (!res.Body) throw new Error(`R2 object is empty: ${key}`);
+    return await (res.Body as any).transformToString("utf-8");
 }
 
 /** Multipart streaming upload — no full-file buffering. */

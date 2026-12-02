@@ -19,6 +19,8 @@ export interface Job {
     job_id: string;
     video_id: string;
     callback_url: string;
+    /** R2 key of the user's cookies.txt (never returned by GET /jobs). */
+    cookies_r2_key: string | null;
     status: JobStatus;
     r2_key: string | null;
     size_bytes: number | null;
@@ -42,7 +44,7 @@ export function stats() {
     return { running: _running, queued: QUEUE.length, tracked: JOBS.size, max_concurrency: config.max_concurrency };
 }
 
-export function enqueue(input: { job_id: string; video_id: string; callback_url: string }): { job: Job; created: boolean } {
+export function enqueue(input: { job_id: string; video_id: string; callback_url: string; cookies_r2_key: string | null }): { job: Job; created: boolean } {
     const existing = JOBS.get(input.job_id);
     if (existing) {
         // Finished already → resend the result so a lost callback can recover.
@@ -81,7 +83,7 @@ async function process_job(job: Job) {
     try {
         job.status = "downloading";
         log("job_downloading", { job_id: job.job_id, video_id: job.video_id });
-        const dl = await download_video(job.video_id);
+        const dl = await download_video(job.video_id, { cookies_r2_key: job.cookies_r2_key });
         dir = dl.dir;
         job.size_bytes = dl.size_bytes;
 

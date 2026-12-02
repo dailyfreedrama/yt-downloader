@@ -87,7 +87,18 @@ async function main() {
         const callback_url = config.callback_url || String(body.callback_url ?? "").trim();
         if (!is_http_url(callback_url)) return reply.code(400).send({ success: false, message: "callback_url is required (or set CALLBACK_URL)" });
 
-        const { job, created } = enqueue({ job_id, video_id, callback_url });
+        // Optional per-user cookies uploaded in the app. Restricted to the
+        // cookies folder so a request can't make us read other objects.
+        let cookies_r2_key: string | null = null;
+        if (body.cookies_r2_key !== undefined && body.cookies_r2_key !== null && body.cookies_r2_key !== "") {
+            const k = String(body.cookies_r2_key).trim().replace(/^\/+/, "");
+            if (!k.startsWith(`${config.r2.cookies_prefix}/`) || k.includes("..")) {
+                return reply.code(400).send({ success: false, message: "cookies_r2_key is outside the allowed cookies folder" });
+            }
+            cookies_r2_key = k;
+        }
+
+        const { job, created } = enqueue({ job_id, video_id, callback_url, cookies_r2_key });
         return reply.code(202).send({
             success: true,
             message: created ? "Download queued" : "Job already exists",
@@ -99,7 +110,8 @@ async function main() {
         if (!key_ok(req.headers["x-api-key"])) return reply.code(401).send({ success: false, message: "Invalid API key" });
         const job = get_job(req.params.job_id);
         if (!job) return reply.code(404).send({ success: false, message: "Job not found" });
-        const { callback_url: _omit, ...safe } = job;
+        const { callback_url: _omit, cookies_r2_key, ...rest } = job;
+        const safe = { ...rest, cookies: cookies_r2_key ? "uploaded" : "env/none" };
         return { success: true, data: safe };
     });
 
