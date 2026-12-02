@@ -12,6 +12,11 @@ function int(name: string, fallback: number): number {
 export const config = {
     port: int("PORT", 4100),
     host: str("HOST", "0.0.0.0"),
+    /** Public URL of THIS service (e.g. https://downloader.example.com).
+     *  Used for the self health ping; empty = http://127.0.0.1:PORT. */
+    self_url: str("SELF_URL").replace(/\/+$/, ""),
+    /** Seconds between self health pings; 0 disables. */
+    health_ping_interval_sec: Number(process.env.HEALTH_PING_INTERVAL_SEC ?? 60) || 0,
     api_key: str("API_KEY"),
     max_concurrency: int("MAX_CONCURRENCY", 2),
 

@@ -3,3 +3,5 @@ dist
 bin
 .env
 cookies.txt
+.env.*
+!.env.example

@@ -19,6 +19,7 @@ import { timingSafeEqual } from "crypto";
 import { config, log, missing_config } from "./config";
 import { enqueue, get_job, stats } from "./jobs";
 import { ensure_yt_dlp, self_update_yt_dlp } from "./ytdlp";
+import { start_health_ping } from "./health_ping";
 
 const VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 const JOB_ID_RE = /^[A-Za-z0-9_-]{1,100}$/;
@@ -64,6 +65,9 @@ async function main() {
 
     app.get("/health", async () => ({
         ok: missing.length === 0,
+        message: missing.length === 0 ? "Service is running fine" : `Missing config: ${missing.join(", ")}`,
+        uptime_sec: Math.round(process.uptime()),
+        time: new Date().toISOString(),
         missing_config: missing,
         callback_url_fixed: !!config.callback_url,
         ...stats(),
@@ -106,6 +110,7 @@ async function main() {
 
     await app.listen({ port: config.port, host: config.host });
     log("listening", { port: config.port, host: config.host });
+    start_health_ping();
 }
 
 main().catch(err => {
